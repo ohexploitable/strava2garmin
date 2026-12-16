@@ -61,29 +61,13 @@ def strava_authorize():
         "response_type": "code",
         "scope": "activity:read_all",
     }
-    print("Opening Strava authorization in your browser...")
-    webbrowser.open(f"{STRAVA_AUTH_URL}?{urlencode(params)}")
-
-    code = None
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            nonlocal code
-            code = parse_qs(urlparse(self.path).query).get("code", [None])[0]
-            self.send_response(200)
-            self.end_headers()
-            self.wfile.write(b"Authorization complete. You can close this tab.")
-
-        def log_message(self, *_):
-            pass
-
-    print("Waiting for Strava authorization...")
-    HTTPServer(("localhost", 8000), Handler).handle_request()
-
+    code = os.getenv("STRAVA_AUTH_CODE")
     if not code:
-        print("Authorization failed — no code received.")
+        print("Open this URL in your browser and click Authorize:")
+        print(f"  {STRAVA_AUTH_URL}?{urlencode(params)}")
+        print("Then copy the 'code' value from the localhost URL it redirects to,")
+        print("and re-run with STRAVA_AUTH_CODE=<code>.")
         sys.exit(1)
-
     return code
 
 
@@ -240,22 +224,16 @@ def build_tcx(activity, detail, streams):
 # ── Garmin connection ─────────────────────────────────────────────────────────
 
 def connect_garmin():
-    garmin = Garmin(GARMIN_EMAIL, GARMIN_PASSWORD)
+    garmin = Garmin(GARMIN_EMAIL, GARMIN_PASSWORD,
+                    prompt_mfa=lambda: os.getenv("GARMIN_MFA_CODE") or input("Garmin MFA code: "))
+    GARMIN_TOKENSTORE.mkdir(exist_ok=True)
     try:
         garmin.login(str(GARMIN_TOKENSTORE))
-        print("Garmin: loaded saved session.")
-    except (GarminConnectAuthenticationError, GarminConnectConnectionError):
-        print("Garmin: no saved session — logging in fresh...")
-        garmin.login()
-        garmin.garth.dump(str(GARMIN_TOKENSTORE))
-        print("Garmin: session saved.")
+        print("Garmin: logged in (session saved).")
     except GarminConnectTooManyRequestsError:
         print("Garmin: rate limited — wait a few minutes and retry.")
         sys.exit(1)
     return garmin
-
-
-
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────
@@ -336,10 +314,10 @@ def main(dry_run=False, after=None):
                 break
         if match:
             try:
-                garmin.garth.connectapi(
+                garmin.client.request(
+                    "PUT", "connect",
                     f"/activity-service/activity/{match['activityId']}",
-                    method="PUT",
-                    json={"activityName": "[s2g] " + name},
+                    json={"activityId": match["activityId"], "activityName": "[s2g] " + name},
                 )
                 print(f"  Renamed to: [s2g] {name}")
             except Exception as e:
